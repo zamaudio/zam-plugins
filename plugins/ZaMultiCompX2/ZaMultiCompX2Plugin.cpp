@@ -715,12 +715,7 @@ void ZaMultiCompX2Plugin::setParameterValue(uint32_t index, float value)
 void ZaMultiCompX2Plugin::activate()
 {
         int i,j;
-        for (i = 0; i < MAX_COMP; i++)
-        	for (j = 0; j < 2; j++)
-                	old_yl[j][i]=old_y1[j][i]=old_yg[j][i]=0.f;
-
-	for (j = 0; j < 2; j++)
-		old_ll[j]=old_l1[j]=0.f;
+        std::fill_n(envelope, MAX_COMP, 0.f);
 
 	for (j = 0; j < 2; j++) {
 		for (i = 0; i < MAX_FILT; i++) {
@@ -801,106 +796,54 @@ void ZaMultiCompX2Plugin::run_lr4(int i, float in, float *outlo, float *outhi)
 	*outhi = run_linear_svf_xover(&simper[1][i], in, 0., 1.);
 }
 
+float ZaMultiCompX2Plugin::reduction_db(int band, float amplitude) const
+{
+    const float input = amplitude == 0.f ? -160.f : sanitize_denormal(to_dB(amplitude));
+    const float over = input - thresdb[band];
+    const float width = kneeWidth[band];
+    if (2.f * over < -width)
+        return 0.f;
+
+    float output;
+    if (2.f * fabsf(over) <= width) {
+        const float bend = over + width / 2.f;
+        output = input + (1.f / ratio[band] - 1.f) * bend * bend / (2.f * width);
+    } else {
+        output = thresdb[band] + over / ratio[band];
+    }
+    return input - sanitize_denormal(output);
+}
+
+float ZaMultiCompX2Plugin::smooth_reduction(int band, float target, float previous) const
+{
+    const float coeff = target > previous ? attackCoeff[band] : releaseCoeff[band];
+    return target == previous ? target :
+        sanitize_denormal(coeff * previous + (1.f - coeff) * target);
+}
+
 void ZaMultiCompX2Plugin::run_comp(int k, float inL, float inR, float *outL, float *outR)
 {
-	float srate = getSampleRate();
-        float width = (6.f * knee[k]) + 0.01;
-        float attack_coeff = exp(-1000.f/(attack[k] * srate));
-        float release_coeff = exp(-1000.f/(release[k] * srate));
-	int stereolink = (stereodet > 0.5f) ? STEREOLINK_MAX : STEREOLINK_AVERAGE;
-	float checkwidth = 0.f;
-        float cdb=0.f;
-        float Lgain = 1.f;
-        float Rgain = 1.f;
-        float Lxg, Lyg;
-        float Rxg, Ryg;
-        float Lxl, Lyl;
-        float Rxl, Ryl;
+    inL = sanitize_denormal(inL);
+    inR = sanitize_denormal(inR);
+    const float left = fabsf(inL), right = fabsf(inR);
+    float target;
+    if (stereodet > 0.5f) {
+        // Reduction is monotonic for all supported ratios (>= 1).
+        target = reduction_db(k, std::max(left, right));
+    } else {
+        target = (reduction_db(k, left) + reduction_db(k, right)) * 0.5f;
+    }
 
-        Lyg = Ryg = 0.f;
-	inL = sanitize_denormal(inL);
-	inR = sanitize_denormal(inR);
-        Lxg = (inL==0.f) ? -160.f : to_dB(fabsf(inL));
-        Rxg = (inR==0.f) ? -160.f : to_dB(fabsf(inR));
-        Lxg = sanitize_denormal(Lxg);
-        Rxg = sanitize_denormal(Rxg);
-
-	checkwidth = 2.f*fabsf(Lxg-thresdb[k]);
-	if (2.f*(Lxg-thresdb[k]) < -width) {
-		Lyg = Lxg;
-	} else if (checkwidth <= width) {
-		Lyg = Lxg + (1.f/ratio[k]-1.f)*(Lxg-thresdb[k]+width/2.f)*(Lxg-thresdb[k]+width/2.f)/(2.f*width);
-		Lyg = sanitize_denormal(Lyg);
-	} else if (2.f*(Lxg-thresdb[k]) > width) {
-		Lyg = thresdb[k] + (Lxg-thresdb[k])/ratio[k];
-		Lyg = sanitize_denormal(Lyg);
-	}
-
-	checkwidth = 2.f*fabsf(Rxg-thresdb[k]);
-	if (2.f*(Rxg-thresdb[k]) < -width) {
-		Ryg = Rxg;
-	} else if (checkwidth <= width) {
-		Ryg = Rxg + (1.f/ratio[k]-1.f)*(Rxg-thresdb[k]+width/2.f)*(Rxg-thresdb[k]+width/2.f)/(2.f*width);
-		Ryg = sanitize_denormal(Ryg);
-	} else if (2.f*(Rxg-thresdb[k]) > width) {
-		Ryg = thresdb[k] + (Rxg-thresdb[k])/ratio[k];
-		Ryg = sanitize_denormal(Ryg);
-	}
-
-        if (stereolink == STEREOLINK_MAX) {
-                Lxl = Rxl = fmaxf(Lxg - Lyg, Rxg - Ryg);
-        } else {
-                Lxl = Rxl = (Lxg - Lyg + Rxg - Ryg) / 2.f;
-        }
-
-        old_yl[0][k] = sanitize_denormal(old_yl[0][k]);
-        old_yl[1][k] = sanitize_denormal(old_yl[1][k]);
-
-
-	if (Lxl < old_yl[0][k]) {
-		Lyl = release_coeff * old_yl[0][k] + (1.f-release_coeff)*Lxl;
-	} else if (Lxl > old_yl[0][k]) {
-		Lyl = attack_coeff * old_yl[0][k]+(1.f-attack_coeff)*Lxl;
-	} else {
-		Lyl = Lxl;
-	}
-        Lyl = sanitize_denormal(Lyl);
-
-        cdb = -Lyl;
-        Lgain = from_dB(cdb);
-
-	if (Rxl < old_yl[1][k]) {
-		Ryl = release_coeff * old_yl[1][k] + (1.f-release_coeff)*Rxl;
-	} else if (Rxl > old_yl[1][k]) {
-		Ryl = attack_coeff * old_yl[1][k]+(1.f-attack_coeff)*Rxl;
-	} else {
-		Ryl = Rxl;
-	}
-        Ryl = sanitize_denormal(Ryl);
-
-        cdb = -Ryl;
-        Rgain = from_dB(cdb);
-
-        if (stereolink == STEREOLINK_MAX)
-		gainr[k] = fmaxf(Lyl, Ryl);
-	else
-        	gainr[k] = (Lyl + Ryl) / 2.f;
-
-	*outL = inL * Lgain;
-	*outR = inR * Rgain;
-
-        old_yl[0][k] = Lyl;
-        old_yl[1][k] = Ryl;
-        old_yg[0][k] = Lyg;
-        old_yg[1][k] = Ryg;
+    envelope[k] = smooth_reduction(k, target, envelope[k]);
+    gainr[k] = envelope[k];
+    const float gain = envelope[k] == 0.f ? 1.f : from_dB(-envelope[k]);
+    *outL = inL * gain;
+    *outR = inR * gain;
 }
 
 void ZaMultiCompX2Plugin::pushsample(float sample, int k)
 {
-	const float rate = 2. * M_PI * 5.;
-	float lpf = rate / (rate + getSampleRate());
-
-	average[k] += lpf * (sample*sample - average[k]);
+    average[k] += meterCoeff * (sample * sample - average[k]);
 }
 
 void ZaMultiCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames)
@@ -922,11 +865,10 @@ void ZaMultiCompX2Plugin::run(const float** inputs, float** outputs, uint32_t fr
         int tog2 = (toggle[1] > 0.5f) ? 1 : 0;
         int tog3 = (toggle[2] > 0.5f) ? 1 : 0;
 
-        int listen1 = (listen[0] > 0.5f) ? 1 : 0;
-        int listen2 = (listen[1] > 0.5f) ? 1 : 0;
-        int listen3 = (listen[2] > 0.5f) ? 1 : 0;
-
-	int stereolink = (stereodet > 0.5f) ? STEREOLINK_MAX : STEREOLINK_AVERAGE;
+    const bool anySolo = listen[0] > 0.5f || listen[1] > 0.5f || listen[2] > 0.5f;
+    const bool lowAudible = !anySolo || listen[0] > 0.5f;
+    const bool midAudible = !anySolo || listen[1] > 0.5f;
+    const bool highAudible = !anySolo || listen[2] > 0.5f;
 
         if (oldxover1 != xover1) {
 		calc_lr4(xover1, 0);
@@ -940,15 +882,25 @@ void ZaMultiCompX2Plugin::run(const float** inputs, float** outputs, uint32_t fr
 		oldxover2 = xover2;
 	}
 
+    const float sampleRate = getSampleRate();
+    const float rate = 2. * M_PI * 5.;
+    meterCoeff = rate / (rate + sampleRate);
+    const float masterGain = from_dB(globalgain);
+    float makeupGain[MAX_COMP] = {};
+    for (int k = 0; k < MAX_COMP; ++k) {
+        if (toggle[k] <= 0.5f) continue;
+        attackCoeff[k] = exp(-1000.f / (attack[k] * sampleRate));
+        releaseCoeff[k] = exp(-1000.f / (release[k] * sampleRate));
+        kneeWidth[k] = 6.f * knee[k] + 0.01;
+        makeupGain[k] = from_dB(makeup[k]);
+    }
+
         for (i = 0; i < frames; ++i) {
-		float left = 0.f;
-		float right = 0.f;
 		float inl = sanitize_denormal(inputs[0][i]);
 		float inr = sanitize_denormal(inputs[1][i]);
 		inl = (fabsf(inl) < DANGER) ? inl : 0.f;
 		inr = (fabsf(inr) < DANGER) ? inr : 0.f;
 
-		int listenmode = 0;
 
 		// Interleaved channel processing
                 run_lr4(0, inl, &fil1[0], &fil2[0]);
@@ -957,82 +909,55 @@ void ZaMultiCompX2Plugin::run(const float** inputs, float** outputs, uint32_t fr
                 run_lr4(3, fil2[1], &fil3[1], &fil4[1]);
 
 		pushsample(std::max(fil1[0], fil1[1]), 0);
-		outlevel[0] = sqrt(average[0]);
-		outlevel[0] = (outlevel[0] == 0.f) ? -45.0 : to_dB(outlevel[0]);
+
 		if (tog1)
 			run_comp(0, fil1[0], fil1[1], &outL[0], &outR[0]);
 
-		tmp1[0] = tog1 ? outL[0] * from_dB(makeup[0]) : fil1[0];
-                tmp1[1] = tog1 ? outR[0] * from_dB(makeup[0]) : fil1[1];
+		tmp1[0] = tog1 ? outL[0] * makeupGain[0] : fil1[0];
+                tmp1[1] = tog1 ? outR[0] * makeupGain[0] : fil1[1];
 
 		pushsample(std::max(fil3[0], fil3[1]), 1);
-		outlevel[1] = sqrt(average[1]);
-		outlevel[1] = (outlevel[1] == 0.f) ? -45.0 : to_dB(outlevel[1]);
+
 		if (tog2)
 			run_comp(1, fil3[0], fil3[1], &outL[1], &outR[1]);
 
-                tmp2[0] = tog2 ? outL[1] * from_dB(makeup[1]) : fil3[0];
-                tmp2[1] = tog2 ? outR[1] * from_dB(makeup[1]) : fil3[1];
+                tmp2[0] = tog2 ? outL[1] * makeupGain[1] : fil3[0];
+                tmp2[1] = tog2 ? outR[1] * makeupGain[1] : fil3[1];
 
 		pushsample(std::max(fil4[0], fil4[1]), 2);
-		outlevel[2] = sqrt(average[2]);
-		outlevel[2] = (outlevel[2] == 0.f) ? -45.0 : to_dB(outlevel[2]);
+
 		if (tog3)
 			run_comp(2, fil4[0], fil4[1], &outL[2], &outR[2]);
 
-                tmp3[0] = tog3 ? outL[2] * from_dB(makeup[2]) : fil4[0];
-                tmp3[1] = tog3 ? outR[2] * from_dB(makeup[2]) : fil4[1];
+                tmp3[0] = tog3 ? outL[2] * makeupGain[2] : fil4[0];
+                tmp3[1] = tog3 ? outR[2] * makeupGain[2] : fil4[1];
 
-		outputs[0][i] = outputs[1][i] = 0.f;
-		if (listen1) {
-			listenmode = 1;
-			left += outL[0] * tog1*from_dB(makeup[0])
-					+ (1.-tog1) * tmp1[0];
-			right += outR[0] * tog1*from_dB(makeup[0])
-					+ (1.-tog1) * tmp1[1];
-
-			if (stereolink == STEREOLINK_AVERAGE) {
-				outputs[0][i] += (left + right) / 2.f;
-				outputs[1][i] += outputs[0][i];
-			} else {
-				outputs[0][i] += left;
-				outputs[1][i] += right;
-			}
-		}
-		if (listen2) {
-			listenmode = 1;
-			outputs[0][i] += outL[1] * tog2*from_dB(makeup[1])
-					+ (1.-tog2) * tmp2[0];
-			outputs[1][i] += outR[1] * tog2*from_dB(makeup[1])
-					+ (1.-tog2) * tmp2[1];
-		}
-		if (listen3) {
-			listenmode = 1;
-			outputs[0][i] += outL[2] * tog3*from_dB(makeup[2])
-					+ (1.-tog3) * tmp3[0];
-			outputs[1][i] += outR[2] * tog3*from_dB(makeup[2])
-					+ (1.-tog3) * tmp3[1];
-		}
-		if (!listenmode) {
-			outputs[0][i] = tmp2[0] + tmp3[0];
-			outputs[1][i] = tmp2[1] + tmp3[1];
-			if (stereolink == STEREOLINK_AVERAGE) {
-				outputs[0][i] += (tmp1[0] + tmp1[1]) / 2.f;
-				outputs[1][i] += (tmp1[0] + tmp1[1]) / 2.f;
-			} else {
-				outputs[0][i] += tmp1[0];
-				outputs[1][i] += tmp1[1];
-			}
-		}
+        if (stereodet <= 0.5f && lowAudible) {
+            const float mono = (tmp1[0] + tmp1[1]) * 0.5f;
+            tmp1[0] = mono;
+            tmp1[1] = mono;
+        }
+        for (int channel = 0; channel < 2; ++channel) {
+            float mix = midAudible ? tmp2[channel] : 0.f;
+            if (highAudible) mix += tmp3[channel];
+            if (lowAudible) mix += tmp1[channel];
+            outputs[channel][i] = mix;
+        }
 
                 outputs[0][i] = sanitize_denormal(outputs[0][i]);
                 outputs[1][i] = sanitize_denormal(outputs[1][i]);
-                outputs[0][i] *= from_dB(globalgain);
-                outputs[1][i] *= from_dB(globalgain);
+                outputs[0][i] *= masterGain;
+                outputs[1][i] *= masterGain;
 
 		maxxL = (fabsf(outputs[0][i]) > maxxL) ? fabsf(outputs[0][i]) : sanitize_denormal(maxxL);
 		maxxR = (fabsf(outputs[1][i]) > maxxR) ? fabsf(outputs[1][i]) : sanitize_denormal(maxxR);
         }
+    if (frames != 0) {
+        for (int k = 0; k < MAX_COMP; ++k) {
+            const float rms = sqrt(average[k]);
+            outlevel[k] = rms == 0.f ? -45.f : to_dB(rms);
+        }
+    }
 	outl = (maxxL == 0.f) ? -160.f : to_dB(maxxL);
 	outr = (maxxR == 0.f) ? -160.f : to_dB(maxxR);
 }

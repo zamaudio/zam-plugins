@@ -157,7 +157,7 @@ Stereo version of ZaMultiComp, with individual threshold controls for each band 
 	}
 
     void run_comp(int k, float inL, float inR, float *outL, float *outR);
-    void run_limit(float inL, float inR, float *outL, float *outR);
+    float reduction_db(int band, float amplitude) const;
     void run_lr4(int i, float in, float *outlo, float *outhi);
     void calc_lr4(float f, int i);
 
@@ -182,8 +182,10 @@ Stereo version of ZaMultiComp, with individual threshold controls for each band 
 private:
     float attack[MAX_COMP],release[MAX_COMP],knee[MAX_COMP],ratio[MAX_COMP],thresdb[MAX_COMP],makeup[MAX_COMP],globalgain,stereodet;
     float gainr[MAX_COMP],toggle[MAX_COMP],listen[MAX_COMP],maxL,maxR,outl,outr,xover1,xover2;
-    float old_yl[2][MAX_COMP], old_y1[2][MAX_COMP], old_yg[2][MAX_COMP];
-    float old_ll[2], old_l1[2];
+    float smooth_reduction(int band, float target, float previous) const;
+    float envelope[MAX_COMP];
+    float attackCoeff[MAX_COMP], releaseCoeff[MAX_COMP], kneeWidth[MAX_COMP];
+    float meterCoeff;
     float outlevel[3];
     float average[3];
     int pos[3];
