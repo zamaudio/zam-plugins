@@ -78,6 +78,8 @@ public:
         paramGainR2,
         paramGainR3,
 
+        paramLinked,
+        paramBassMono,
         paramCount
     };
 
@@ -182,6 +184,9 @@ Stereo version of ZaMultiComp, with individual threshold controls for each band 
 private:
     float attack[MAX_COMP],release[MAX_COMP],knee[MAX_COMP],ratio[MAX_COMP],thresdb[MAX_COMP],makeup[MAX_COMP],globalgain,stereodet;
     float gainr[MAX_COMP],toggle[MAX_COMP],listen[MAX_COMP],maxL,maxR,outl,outr,xover1,xover2;
+    enum DetectorMode { Classic, Linked, DualMono };
+    DetectorMode detectorMode;
+    bool bassMono;
     float old_yl[2][MAX_COMP], old_y1[2][MAX_COMP], old_yg[2][MAX_COMP];
     float old_ll[2], old_l1[2];
     float outlevel[3];

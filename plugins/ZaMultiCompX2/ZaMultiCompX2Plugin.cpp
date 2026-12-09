@@ -305,9 +305,33 @@ void ZaMultiCompX2Plugin::initParameter(uint32_t index, Parameter& parameter)
         parameter.ranges.min = -12.0f;
         parameter.ranges.max = 12.0f;
         break;
+    case paramBassMono:
+        parameter.hints = kParameterIsAutomatable | kParameterIsBoolean;
+        parameter.name = "Bass Mono";
+        parameter.symbol = "bassmono";
+        parameter.ranges.def = 0.f;
+        parameter.ranges.min = 0.f;
+        parameter.ranges.max = 1.f;
+        break;
+    case paramLinked: {
+        parameter.hints = kParameterIsAutomatable | kParameterIsInteger;
+        parameter.name = "Detector mode";
+        parameter.symbol = "linked";
+        parameter.ranges.def = Classic;
+        parameter.ranges.min = Classic;
+        parameter.ranges.max = DualMono;
+        parameter.enumValues.count = 3;
+        parameter.enumValues.restrictedMode = true;
+        auto* values = new ParameterEnumerationValue[3];
+        parameter.enumValues.values = values;
+        values[Classic].value = Classic; values[Classic].label = "Classic";
+        values[Linked].value = Linked; values[Linked].label = "Linked";
+        values[DualMono].value = DualMono; values[DualMono].label = "Dual Mono";
+        break;
+    }
     case paramStereoDet:
         parameter.hints      = kParameterIsAutomatable | kParameterIsBoolean;
-        parameter.name       = "Detection (MAX/avg)";
+        parameter.name       = "Stereo Link (L/R Average or Louder Channel)";
         parameter.symbol     = "stereodet";
         parameter.unit       = " ";
         parameter.ranges.def = 1.0f;
@@ -376,6 +400,8 @@ void ZaMultiCompX2Plugin::initProgramName(uint32_t index, String& programName)
 
 void ZaMultiCompX2Plugin::loadProgram(uint32_t index)
 {
+    detectorMode = Classic;
+    bassMono = false;
 	switch(index) {
 	case 0:
 		attack[0] = 10.0;
@@ -559,6 +585,10 @@ float ZaMultiCompX2Plugin::getParameterValue(uint32_t index) const
     case paramGlobalGain:
         return globalgain;
         break;
+    case paramBassMono:
+        return bassMono ? 1.f : 0.f;
+    case paramLinked:
+        return detectorMode;
     case paramStereoDet:
         return stereodet;
         break;
@@ -688,6 +718,21 @@ void ZaMultiCompX2Plugin::setParameterValue(uint32_t index, float value)
     case paramGlobalGain:
         globalgain = value;
         break;
+    case paramBassMono:
+        bassMono = value > 0.5f;
+        break;
+    case paramLinked: {
+        const DetectorMode next = value >= 1.5f ? DualMono : value > 0.5f ? Linked : Classic;
+        if (detectorMode != DualMono && next == DualMono) {
+            std::copy_n(old_yl[0], MAX_COMP, old_yl[1]);
+        } else if (detectorMode == DualMono && next != DualMono) {
+            // Release from the larger reduction, regardless of which channel was louder.
+            for (int k = 0; k < MAX_COMP; ++k)
+                old_yl[0][k] = old_yl[1][k] = std::max(old_yl[0][k], old_yl[1][k]);
+        }
+        detectorMode = next;
+        break;
+    }
     case paramStereoDet:
         stereodet = value;
         break;
@@ -808,49 +853,35 @@ void ZaMultiCompX2Plugin::run_comp(int k, float inL, float inR, float *outL, flo
         float attack_coeff = exp(-1000.f/(attack[k] * srate));
         float release_coeff = exp(-1000.f/(release[k] * srate));
 	int stereolink = (stereodet > 0.5f) ? STEREOLINK_MAX : STEREOLINK_AVERAGE;
-	float checkwidth = 0.f;
         float cdb=0.f;
         float Lgain = 1.f;
         float Rgain = 1.f;
-        float Lxg, Lyg;
-        float Rxg, Ryg;
         float Lxl, Lyl;
         float Rxl, Ryl;
 
-        Lyg = Ryg = 0.f;
 	inL = sanitize_denormal(inL);
 	inR = sanitize_denormal(inR);
-        Lxg = (inL==0.f) ? -160.f : to_dB(fabsf(inL));
-        Rxg = (inR==0.f) ? -160.f : to_dB(fabsf(inR));
-        Lxg = sanitize_denormal(Lxg);
-        Rxg = sanitize_denormal(Rxg);
-
-	checkwidth = 2.f*fabsf(Lxg-thresdb[k]);
-	if (2.f*(Lxg-thresdb[k]) < -width) {
-		Lyg = Lxg;
-	} else if (checkwidth <= width) {
-		Lyg = Lxg + (1.f/ratio[k]-1.f)*(Lxg-thresdb[k]+width/2.f)*(Lxg-thresdb[k]+width/2.f)/(2.f*width);
-		Lyg = sanitize_denormal(Lyg);
-	} else if (2.f*(Lxg-thresdb[k]) > width) {
-		Lyg = thresdb[k] + (Lxg-thresdb[k])/ratio[k];
-		Lyg = sanitize_denormal(Lyg);
-	}
-
-	checkwidth = 2.f*fabsf(Rxg-thresdb[k]);
-	if (2.f*(Rxg-thresdb[k]) < -width) {
-		Ryg = Rxg;
-	} else if (checkwidth <= width) {
-		Ryg = Rxg + (1.f/ratio[k]-1.f)*(Rxg-thresdb[k]+width/2.f)*(Rxg-thresdb[k]+width/2.f)/(2.f*width);
-		Ryg = sanitize_denormal(Ryg);
-	} else if (2.f*(Rxg-thresdb[k]) > width) {
-		Ryg = thresdb[k] + (Rxg-thresdb[k])/ratio[k];
-		Ryg = sanitize_denormal(Ryg);
-	}
-
-        if (stereolink == STEREOLINK_MAX) {
-                Lxl = Rxl = fmaxf(Lxg - Lyg, Rxg - Ryg);
+        const auto reduction = [&](float amplitude) {
+            const float input = amplitude == 0.f ? -160.f : sanitize_denormal(to_dB(amplitude));
+            const float over = input - thresdb[k];
+            if (2.f * over < -width)
+                return 0.f;
+            const float bend = over + width / 2.f;
+            const float output = 2.f * fabsf(over) <= width
+                ? input + (1.f / ratio[k] - 1.f) * bend * bend / (2.f * width)
+                : thresdb[k] + over / ratio[k];
+            return input - sanitize_denormal(output);
+        };
+        const float left = fabsf(inL), right = fabsf(inR);
+        if (detectorMode == DualMono) {
+            Lxl = reduction(left);
+            Rxl = reduction(right);
+        } else if (detectorMode == Linked) {
+            Lxl = Rxl = reduction(stereolink == STEREOLINK_MAX
+                ? std::max(left, right) : (left + right) * 0.5f);
         } else {
-                Lxl = Rxl = (Lxg - Lyg + Rxg - Ryg) / 2.f;
+            const float l = reduction(left), r = reduction(right);
+            Lxl = Rxl = stereolink == STEREOLINK_MAX ? std::max(l, r) : (l + r) * 0.5f;
         }
 
         old_yl[0][k] = sanitize_denormal(old_yl[0][k]);
@@ -881,7 +912,7 @@ void ZaMultiCompX2Plugin::run_comp(int k, float inL, float inR, float *outL, flo
         cdb = -Ryl;
         Rgain = from_dB(cdb);
 
-        if (stereolink == STEREOLINK_MAX)
+        if (detectorMode == DualMono || stereolink == STEREOLINK_MAX)
 		gainr[k] = fmaxf(Lyl, Ryl);
 	else
         	gainr[k] = (Lyl + Ryl) / 2.f;
@@ -891,8 +922,6 @@ void ZaMultiCompX2Plugin::run_comp(int k, float inL, float inR, float *outL, flo
 
         old_yl[0][k] = Lyl;
         old_yl[1][k] = Ryl;
-        old_yg[0][k] = Lyg;
-        old_yg[1][k] = Ryg;
 }
 
 void ZaMultiCompX2Plugin::pushsample(float sample, int k)
@@ -926,7 +955,6 @@ void ZaMultiCompX2Plugin::run(const float** inputs, float** outputs, uint32_t fr
         int listen2 = (listen[1] > 0.5f) ? 1 : 0;
         int listen3 = (listen[2] > 0.5f) ? 1 : 0;
 
-	int stereolink = (stereodet > 0.5f) ? STEREOLINK_MAX : STEREOLINK_AVERAGE;
 
         if (oldxover1 != xover1) {
 		calc_lr4(xover1, 0);
@@ -991,7 +1019,7 @@ void ZaMultiCompX2Plugin::run(const float** inputs, float** outputs, uint32_t fr
 			right += outR[0] * tog1*from_dB(makeup[0])
 					+ (1.-tog1) * tmp1[1];
 
-			if (stereolink == STEREOLINK_AVERAGE) {
+			if (bassMono) {
 				outputs[0][i] += (left + right) / 2.f;
 				outputs[1][i] += outputs[0][i];
 			} else {
@@ -1016,7 +1044,7 @@ void ZaMultiCompX2Plugin::run(const float** inputs, float** outputs, uint32_t fr
 		if (!listenmode) {
 			outputs[0][i] = tmp2[0] + tmp3[0];
 			outputs[1][i] = tmp2[1] + tmp3[1];
-			if (stereolink == STEREOLINK_AVERAGE) {
+			if (bassMono) {
 				outputs[0][i] += (tmp1[0] + tmp1[1]) / 2.f;
 				outputs[1][i] += (tmp1[0] + tmp1[1]) / 2.f;
 			} else {
