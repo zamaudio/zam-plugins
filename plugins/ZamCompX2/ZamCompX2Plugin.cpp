@@ -303,20 +303,23 @@ void ZamCompX2Plugin::activate()
     gainred = 0.0f;
     outlevel = -45.0f;
     oldL_yl = oldL_y1 = oldR_yl = oldR_y1 = oldL_yg = oldR_yg = 0.f;
+    slew_delay_counter = 0;
 }
 
 void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames)
 {
 	float srate = getSampleRate();
 	float width = (6.f * knee) + 0.01;
-	float slewwidth = 1.8f;
+	float slewwidth = width;
         float cdb=0.f;
-        float attack_coeff = exp(-1000.f/(attack * srate));
         float release_coeff = exp(-1000.f/(release * srate));
+        float attack_coeff = exp(-1000.f/(attack * srate));
+        float delay_samples = (slewfactor - 1.0f);
 	int stereo = (stereodet < 0.5) ? STEREOLINK_AVERAGE : STEREOLINK_MAX;
 	bool usesidechain = (sidechain < 0.5) ? false : true;
 
         int attslew = 0;
+        int prev_attslew = 0;
 	float max = 0.f;
 	float lgaininp = 0.f;
 	float rgaininp = 0.f;
@@ -381,8 +384,10 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
                         Ryg = sanitize_denormal(Ryg);
                 }
 
-                attack_coeff = attslew ? exp(-1000.f/((attack + 2.0*(slewfactor - 1)) * srate)) : attack_coeff;
-                // Don't slew on release
+                if (attslew && !prev_attslew) {
+                    slew_delay_counter = (uint32_t)delay_samples;
+                }
+                prev_attslew = attslew;
 
                 if (stereo == STEREOLINK_UNCOUPLED) {
                         Lxl = Lxg - Lyg;
@@ -395,9 +400,15 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
 
                 oldL_yl = sanitize_denormal(oldL_yl);
 		if (Lxl < oldL_yl) {
+			slew_delay_counter = 0;
 			Lyl = release_coeff * oldL_yl + (1.f-release_coeff)*Lxl;
 		} else if (Lxl > oldL_yl) {
-			Lyl = attack_coeff * oldL_yl+(1.f-attack_coeff)*Lxl;
+			if (slew_delay_counter > 0) {
+				slew_delay_counter--;
+				Lyl = oldL_yl;
+			} else {
+				Lyl = attack_coeff * oldL_yl + (1.f-attack_coeff)*Lxl;
+			}
 		} else {
 			Lyl = Lxl;
 		}
@@ -410,9 +421,15 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
 
                 oldR_y1 = sanitize_denormal(oldR_y1);
 		if (Rxl < oldR_yl) {
+			slew_delay_counter = 0;
 			Ryl = release_coeff * oldR_yl + (1.f-release_coeff)*Rxl;
 		} else if (Rxl > oldR_yl) {
-			Ryl = attack_coeff * oldR_yl+(1.f-attack_coeff)*Rxl;
+			if (slew_delay_counter > 0) {
+				slew_delay_counter--;
+				Ryl = oldR_yl;
+			} else {
+				Ryl = attack_coeff * oldR_yl + (1.f-attack_coeff)*Rxl;
+			}
 		} else {
 			Ryl = Rxl;
 		}

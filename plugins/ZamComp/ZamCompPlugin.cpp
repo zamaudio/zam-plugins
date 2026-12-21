@@ -285,18 +285,21 @@ void ZamCompPlugin::activate()
     gainred = 0.0f;
     outlevel = -45.0f;
     oldL_yl = oldL_y1 = oldL_yg = 0.f;
+    slew_delay_counter = 0;
 }
 
 void ZamCompPlugin::run(const float** inputs, float** outputs, uint32_t frames)
 {
 	float srate = getSampleRate();
 	float width = (6.f * knee) + 0.01;
-	float slewwidth = 1.8f;
+	float slewwidth = width;
         float cdb=0.f;
-        float attack_coeff = exp(-1000.f/(attack * srate));
         float release_coeff = exp(-1000.f/(release * srate));
+        float attack_coeff = exp(-1000.f/(attack * srate));
+        float delay_samples = (slewfactor - 1.0f);
 
         int attslew = 0;
+        int prev_attslew = 0;
 	float max = 0.f;
 	float lgaininp = 0.f;
 	float Lgain = 1.f;
@@ -335,17 +338,25 @@ void ZamCompPlugin::run(const float** inputs, float** outputs, uint32_t frames)
                         Lyg = sanitize_denormal(Lyg);
                 }
 
-                attack_coeff = attslew ? exp(-1000.f/((attack + 2.0*(slewfactor - 1)) * srate)) : attack_coeff;
-                // Don't slew on release
+                if (attslew && !prev_attslew) {
+                    slew_delay_counter = (uint32_t)delay_samples;
+                }
+                prev_attslew = attslew;
 
                 Lxl = Lxg - Lyg;
 
                 oldL_yl = sanitize_denormal(oldL_yl);
 
 		if (Lxl < oldL_yl) {
+			slew_delay_counter = 0;
 			Lyl = release_coeff * oldL_yl + (1.f-release_coeff)*Lxl;
 		} else if (Lxl > oldL_yl) {
-			Lyl = attack_coeff * oldL_yl+(1.f-attack_coeff)*Lxl;
+			if (slew_delay_counter > 0) {
+				slew_delay_counter--;
+				Lyl = oldL_yl;
+			} else {
+				Lyl = attack_coeff * oldL_yl + (1.f-attack_coeff)*Lxl;
+			}
 		} else {
 			Lyl = Lxl;
 		}
