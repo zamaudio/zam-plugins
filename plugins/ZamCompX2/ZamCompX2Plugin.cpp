@@ -356,7 +356,7 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
                 if (2.f*(Lxg-thresdb) < -width) {
                         Lyg = Lxg;
                 } else if (checkwidth <= width) {
-			Lyg = thresdb + (Lxg-thresdb)/ratio;
+			Lyg = Lxg + (1.f/ratio-1.f)*(Lxg-thresdb+width/2.f)*(Lxg-thresdb+width/2.f)/(2.f*width);
 			Lyg = sanitize_denormal(Lyg);
 			if (checkwidth <= slewwidth) {
 				if (Lyg >= oldL_yg) {
@@ -372,7 +372,7 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
                 if (2.f*(Rxg-thresdb) < -width) {
                         Ryg = Rxg;
                 } else if (checkwidth <= width) {
-			Ryg = thresdb + (Rxg-thresdb)/ratio;
+			Ryg = Rxg + (1.f/ratio-1.f)*(Rxg-thresdb+width/2.f)*(Rxg-thresdb+width/2.f)/(2.f*width);
 			Ryg = sanitize_denormal(Ryg);
 			if (checkwidth <= slewwidth) {
 				if (Ryg >= oldR_yg) {
