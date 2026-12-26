@@ -303,7 +303,8 @@ void ZamCompX2Plugin::activate()
     gainred = 0.0f;
     outlevel = -45.0f;
     oldL_yl = oldL_y1 = oldR_yl = oldR_y1 = oldL_yg = oldR_yg = 0.f;
-    slew_delay_counter = 0;
+    slew_delay_counterL = 0;
+    slew_delay_counterR = 0;
 }
 
 void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames)
@@ -382,7 +383,8 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
                 }
 
                 if (attslew && !prev_attslew) {
-                    slew_delay_counter = (uint32_t)delay_samples;
+                    slew_delay_counterL = (uint32_t)delay_samples;
+                    slew_delay_counterR = (uint32_t)delay_samples;
                 }
                 prev_attslew = attslew;
 
@@ -397,16 +399,19 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
 
                 oldL_yl = sanitize_denormal(oldL_yl);
 		if (Lxl < oldL_yl) {
-			slew_delay_counter = 0;
+			slew_delay_counterL = 0;
 			Lyl = release_coeff * oldL_yl + (1.f-release_coeff)*Lxl;
 		} else if (Lxl > oldL_yl) {
-			if (slew_delay_counter > 0) {
-				slew_delay_counter--;
+			if (slew_delay_counterL > 0) {
+				slew_delay_counterL--;
 				Lyl = oldL_yl;
 			} else {
 				Lyl = attack_coeff * oldL_yl + (1.f-attack_coeff)*Lxl;
 			}
 		} else {
+			if (slew_delay_counterL > 0) {
+				slew_delay_counterL--;
+			}
 			Lyl = Lxl;
 		}
                 Lyl = sanitize_denormal(Lyl);
@@ -418,16 +423,19 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
 
                 oldR_y1 = sanitize_denormal(oldR_y1);
 		if (Rxl < oldR_yl) {
-			slew_delay_counter = 0;
+			slew_delay_counterR = 0;
 			Ryl = release_coeff * oldR_yl + (1.f-release_coeff)*Rxl;
 		} else if (Rxl > oldR_yl) {
-			if (slew_delay_counter > 0) {
-				slew_delay_counter--;
+			if (slew_delay_counterR > 0) {
+				slew_delay_counterR--;
 				Ryl = oldR_yl;
 			} else {
 				Ryl = attack_coeff * oldR_yl + (1.f-attack_coeff)*Rxl;
 			}
 		} else {
+			if (slew_delay_counterR > 0) {
+				slew_delay_counterR--;
+			}
 			Ryl = Rxl;
 		}
                 Ryl = sanitize_denormal(Ryl);

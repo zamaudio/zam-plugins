@@ -356,6 +356,9 @@ void ZamCompPlugin::run(const float** inputs, float** outputs, uint32_t frames)
 				Lyl = attack_coeff * oldL_yl + (1.f-attack_coeff)*Lxl;
 			}
 		} else {
+			if (slew_delay_counter > 0) {
+				slew_delay_counter--;
+			}
 			Lyl = Lxl;
 		}
                 Lyl = sanitize_denormal(Lyl);
