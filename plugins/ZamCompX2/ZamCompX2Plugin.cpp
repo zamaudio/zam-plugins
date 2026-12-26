@@ -349,9 +349,6 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
                 Lxg = sanitize_denormal(Lxg);
                 Rxg = sanitize_denormal(Rxg);
 
-                Lyg = Lxg + (1.f/ratio-1.f)*(Lxg-thresdb+width/2.f)*(Lxg-thresdb+width/2.f)/(2.f*width);
-                Ryg = Rxg + (1.f/ratio-1.f)*(Rxg-thresdb+width/2.f)*(Rxg-thresdb+width/2.f)/(2.f*width);
-
 		checkwidth = 2.f*fabsf(Lxg-thresdb);
                 if (2.f*(Lxg-thresdb) < -width) {
                         Lyg = Lxg;
