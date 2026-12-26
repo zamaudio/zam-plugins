@@ -303,29 +303,34 @@ void ZamCompX2Plugin::activate()
     gainred = 0.0f;
     outlevel = -45.0f;
     oldL_yl = oldL_y1 = oldR_yl = oldR_y1 = oldL_yg = oldR_yg = 0.f;
-    slew_delay_counterL = 0;
-    slew_delay_counterR = 0;
+    Lgain = 1.0f;
+    Rgain = 1.0f;
+    pump_counterL  = 0;
+    pump_counterR  = 0;
+    pump_cooldownL = 0;
+    pump_cooldownR = 0;
+    pump_armedL    = true;
+    pump_armedR    = true;
+    hyst           = 3.f;
 }
 
 void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames)
 {
 	float srate = getSampleRate();
 	float width = (6.f * knee) + 0.01;
-	float slewwidth = width;
         float cdb=0.f;
         float release_coeff = exp(-1000.f/(release * srate));
         float attack_coeff = exp(-1000.f/(attack * srate));
-        float delay_samples = (slewfactor - 1.0f);
+        float delay_samples = (slewfactor - 1.f) * 4.f * srate / 48000.;
+        float gain_smooth = exp(-1000.f / (2.f * srate));
+        uint32_t pump_cooldown_samples = (uint32_t)(logf(0.1f) / logf(release_coeff)
+                                                + logf(0.1f) / logf(attack_coeff));
 	int stereo = (stereodet < 0.5) ? STEREOLINK_AVERAGE : STEREOLINK_MAX;
 	bool usesidechain = (sidechain < 0.5) ? false : true;
 
-        int attslew = 0;
-        int prev_attslew = 0;
 	float max = 0.f;
 	float lgaininp = 0.f;
 	float rgaininp = 0.f;
-	float Lgain = 1.f;
-        float Rgain = 1.f;
         float Lxg, Lxl, Lyg, Lyl;
         float Rxg, Rxl, Ryg, Ryl;
         float checkwidth = 0.f;
@@ -338,7 +343,6 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
                 in0 = inputs[0][i];
 		in1 = inputs[1][i];
 		ingain = usesidechain ? inputs[2][i] : fmaxf(in0, in1);
-                attslew = 0;
 		Lyg = Ryg = 0.f;
                 if (usesidechain) {
 			Lxg = (ingain==0.f) ? -160.f : to_dB(fabsf(ingain));
@@ -356,11 +360,6 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
                 } else if (checkwidth <= width) {
 			Lyg = Lxg + (1.f/ratio-1.f)*(Lxg-thresdb+width/2.f)*(Lxg-thresdb+width/2.f)/(2.f*width);
 			Lyg = sanitize_denormal(Lyg);
-			if (checkwidth <= slewwidth) {
-				if (Lyg >= oldL_yg) {
-					attslew = 1;
-				}
-			}
                 } else if (2.f*(Lxg-thresdb) > width) {
                         Lyg = thresdb + (Lxg-thresdb)/ratio;
                         Lyg = sanitize_denormal(Lyg);
@@ -372,76 +371,89 @@ void ZamCompX2Plugin::run(const float** inputs, float** outputs, uint32_t frames
                 } else if (checkwidth <= width) {
 			Ryg = Rxg + (1.f/ratio-1.f)*(Rxg-thresdb+width/2.f)*(Rxg-thresdb+width/2.f)/(2.f*width);
 			Ryg = sanitize_denormal(Ryg);
-			if (checkwidth <= slewwidth) {
-				if (Ryg >= oldR_yg) {
-					attslew = 1;
-				}
-			}
                 } else if (2.f*(Rxg-thresdb) > width) {
                         Ryg = thresdb + (Rxg-thresdb)/ratio;
                         Ryg = sanitize_denormal(Ryg);
                 }
 
-                if (attslew && !prev_attslew) {
-                    slew_delay_counterL = (uint32_t)delay_samples;
-                    slew_delay_counterR = (uint32_t)delay_samples;
-                }
-                prev_attslew = attslew;
-
                 if (stereo == STEREOLINK_UNCOUPLED) {
                         Lxl = Lxg - Lyg;
                         Rxl = Rxg - Ryg;
                 } else if (stereo == STEREOLINK_MAX) {
-                        Lxl = Rxl = fmaxf(Lxg - Lyg, Rxg - Ryg);
+                        float Ldiff = Lxg - Lyg;
+                        float Rdiff = Rxg - Ryg;
+                        Lxl = Rxl = (fabsf(Ldiff) > fabsf(Rdiff)) ? Ldiff : Rdiff;
                 } else {
                         Lxl = Rxl = (Lxg - Lyg + Rxg - Ryg) / 2.f;
                 }
 
                 oldL_yl = sanitize_denormal(oldL_yl);
 		if (Lxl < oldL_yl) {
-			slew_delay_counterL = 0;
 			Lyl = release_coeff * oldL_yl + (1.f-release_coeff)*Lxl;
 		} else if (Lxl > oldL_yl) {
-			if (slew_delay_counterL > 0) {
-				slew_delay_counterL--;
-				Lyl = oldL_yl;
-			} else {
-				Lyl = attack_coeff * oldL_yl + (1.f-attack_coeff)*Lxl;
-			}
+			Lyl = attack_coeff * oldL_yl + (1.f-attack_coeff)*Lxl;
 		} else {
-			if (slew_delay_counterL > 0) {
-				slew_delay_counterL--;
-			}
 			Lyl = Lxl;
 		}
                 Lyl = sanitize_denormal(Lyl);
 
-                cdb = -Lyl;
-                Lgain = from_dB(cdb);
+		// pump trigger detection using envelope follower
+		if (pump_cooldownL > 0) pump_cooldownL--;
 
-                gainred = Lyl;
+		if (pump_armedL && pump_cooldownL == 0) {
+			if ((delay_samples > 0.f) && (Lyl > hyst)) {
+				pump_armedL    = false;
+				pump_counterL  = (uint32_t)delay_samples;
+				pump_cooldownL = pump_cooldown_samples;
+			}
+		}
+		if (pump_counterL == 0 && pump_cooldownL == 0) {
+			if (Lyl < hyst && !pump_armedL) {
+				pump_armedL = true;
+			}
+		} else if (pump_counterL > 0) {
+			pump_counterL--;
+		}
+
+                cdb = (pump_counterL > 0) ? 0.f : Lyl;
+                float target_gainL = from_dB(-cdb);
+                Lgain = gain_smooth * Lgain + (1.f - gain_smooth) * target_gainL;
+
+                gainred = cdb;
 
                 oldR_y1 = sanitize_denormal(oldR_y1);
 		if (Rxl < oldR_yl) {
-			slew_delay_counterR = 0;
 			Ryl = release_coeff * oldR_yl + (1.f-release_coeff)*Rxl;
 		} else if (Rxl > oldR_yl) {
-			if (slew_delay_counterR > 0) {
-				slew_delay_counterR--;
-				Ryl = oldR_yl;
-			} else {
-				Ryl = attack_coeff * oldR_yl + (1.f-attack_coeff)*Rxl;
-			}
+			Ryl = attack_coeff * oldR_yl + (1.f-attack_coeff)*Rxl;
 		} else {
-			if (slew_delay_counterR > 0) {
-				slew_delay_counterR--;
-			}
 			Ryl = Rxl;
 		}
                 Ryl = sanitize_denormal(Ryl);
 
-                cdb = -Ryl;
-                Rgain = from_dB(cdb);
+		// pump trigger detection using envelope follower
+		if (pump_cooldownR > 0) pump_cooldownR--;
+
+		if (pump_armedR && pump_cooldownR == 0) {
+			if ((delay_samples > 0.f) && (Ryl > hyst)) {
+				pump_armedR    = false;
+				pump_counterR  = (uint32_t)delay_samples;
+				pump_cooldownR = pump_cooldown_samples;
+			}
+		}
+		if (pump_counterR == 0 && pump_cooldownR == 0) {
+			if (Ryl < hyst && !pump_armedR) {
+				pump_armedR = true;
+			}
+		} else if (pump_counterR > 0) {
+			pump_counterR--;
+		}
+
+                cdb = (pump_counterR > 0) ? 0.f : Ryl;
+                float target_gainR = from_dB(-cdb);
+                Rgain = gain_smooth * Rgain + (1.f - gain_smooth) * target_gainR;
+
+		gainred = (fabsf(gainred) > fabsf(cdb)) ? gainred : cdb;
 
 		lgaininp = in0 * Lgain;
 		rgaininp = in1 * Rgain;

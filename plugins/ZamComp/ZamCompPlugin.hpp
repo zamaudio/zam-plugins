@@ -123,7 +123,11 @@ protected:
 private:
     float attack,release,knee,ratio,thresdb,makeup,gainred,outlevel,slewfactor,sidechain; //parameters
     float oldL_yl, oldL_y1, oldL_yg;
-    uint32_t slew_delay_counter;
+    float Lgain;
+    uint32_t pump_counter;
+    uint32_t pump_cooldown;
+    bool     pump_armed;
+    float    hyst;
 };
 
 // -----------------------------------------------------------------------

@@ -285,24 +285,27 @@ void ZamCompPlugin::activate()
     gainred = 0.0f;
     outlevel = -45.0f;
     oldL_yl = oldL_y1 = oldL_yg = 0.f;
-    slew_delay_counter = 0;
+    Lgain        = 1.0f;
+    pump_counter  = 0;
+    pump_cooldown = 0;
+    pump_armed    = true;
+    hyst          = 3.f;
 }
 
 void ZamCompPlugin::run(const float** inputs, float** outputs, uint32_t frames)
 {
 	float srate = getSampleRate();
 	float width = (6.f * knee) + 0.01;
-	float slewwidth = width;
         float cdb=0.f;
         float release_coeff = exp(-1000.f/(release * srate));
         float attack_coeff = exp(-1000.f/(attack * srate));
-        float delay_samples = (slewfactor - 1.0f);
+        float delay_samples = (slewfactor - 1.f) * 4.f * srate / 48000.;
+        float gain_smooth = exp(-1000.f / (2.f * srate));
+        uint32_t pump_cooldown_samples = (uint32_t)(logf(0.1f) / logf(release_coeff)
+                                                + logf(0.1f) / logf(attack_coeff));
 
-        int attslew = 0;
-        int prev_attslew = 0;
 	float max = 0.f;
 	float lgaininp = 0.f;
-	float Lgain = 1.f;
         float Lxg, Lxl, Lyg, Lyl;
         float checkwidth = 0.f;
 	bool usesidechain = (sidechain < 0.5) ? false : true;
@@ -315,7 +318,6 @@ void ZamCompPlugin::run(const float** inputs, float** outputs, uint32_t frames)
                 in0 = inputs[0][i];
                 in1 = inputs[1][i];
 		ingain = usesidechain ? in1 : in0;
-                attslew = 0;
 		Lyg = 0.f;
 		Lxg = (ingain==0.f) ? -160.f : to_dB(fabsf(ingain));
                 Lxg = sanitize_denormal(Lxg);
@@ -326,47 +328,47 @@ void ZamCompPlugin::run(const float** inputs, float** outputs, uint32_t frames)
                 } else if (checkwidth <= width) {
 			Lyg = Lxg + (1.f/ratio-1.f)*(Lxg-thresdb+width/2.f)*(Lxg-thresdb+width/2.f)/(2.f*width);
 			Lyg = sanitize_denormal(Lyg);
-			if (checkwidth <= slewwidth) {
-				if (Lyg >= oldL_yg) {
-					attslew = 1;
-				}
-			}
                 } else if (2.f*(Lxg-thresdb) > width) {
                         Lyg = thresdb + (Lxg-thresdb)/ratio;
                         Lyg = sanitize_denormal(Lyg);
                 }
-
-                if (attslew && !prev_attslew) {
-                    slew_delay_counter = (uint32_t)delay_samples;
-                }
-                prev_attslew = attslew;
 
                 Lxl = Lxg - Lyg;
 
                 oldL_yl = sanitize_denormal(oldL_yl);
 
 		if (Lxl < oldL_yl) {
-			slew_delay_counter = 0;
 			Lyl = release_coeff * oldL_yl + (1.f-release_coeff)*Lxl;
 		} else if (Lxl > oldL_yl) {
-			if (slew_delay_counter > 0) {
-				slew_delay_counter--;
-				Lyl = oldL_yl;
-			} else {
-				Lyl = attack_coeff * oldL_yl + (1.f-attack_coeff)*Lxl;
-			}
+			Lyl = attack_coeff * oldL_yl + (1.f-attack_coeff)*Lxl;
 		} else {
-			if (slew_delay_counter > 0) {
-				slew_delay_counter--;
-			}
 			Lyl = Lxl;
 		}
                 Lyl = sanitize_denormal(Lyl);
 
-                cdb = -Lyl;
-                Lgain = from_dB(cdb);
+		// pump trigger detection using envelope follower
+		if (pump_cooldown > 0) pump_cooldown--;
 
-                gainred = Lyl;
+		if (pump_armed && pump_cooldown == 0) {
+			if ((delay_samples > 0.f) && (Lyl > hyst)) {
+				pump_armed    = false;
+				pump_counter  = (uint32_t)delay_samples;
+				pump_cooldown = pump_cooldown_samples;
+			}
+		}
+		if (pump_counter == 0 && pump_cooldown == 0) {
+			if (Lyl < hyst && !pump_armed) {
+				pump_armed = true;
+			}
+		} else if (pump_counter > 0) {
+			pump_counter--;
+		}
+
+                cdb = (pump_counter > 0) ? 0.f : Lyl;
+                float target_gain = from_dB(-cdb);
+                Lgain = gain_smooth * Lgain + (1.f - gain_smooth) * target_gain;
+
+                gainred = cdb;
 
 		lgaininp = in0 * Lgain;
                 outputs[0][i] = lgaininp * from_dB(makeup);
